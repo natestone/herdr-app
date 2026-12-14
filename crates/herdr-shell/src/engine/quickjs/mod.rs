@@ -1192,6 +1192,8 @@ pub(crate) mod exports {
         "EditorState",
         "Textarea",
         "TextView",
+        // HERDR: a native web view.
+        "WebView",
         "TextareaState",
         "SliderState",
         "Slider",
@@ -7367,6 +7369,10 @@ globalThis.__gpui = (() => {
       html: (id, text) => element(__text_view(String(id), String(text), "html")),
       markdown: (id, text) => element(__text_view(String(id), String(text), "markdown")),
     },
+    WebView: {
+      url: (id, url) => element(__web_view(String(id), String(url), "url")),
+      html: (id, html) => element(__web_view(String(id), String(html), "html")),
+    },
     CalendarState: { new: () => calendarState(__calendar_state_new()) },
     SliderState: {
       new: (options) => {
@@ -7618,6 +7624,21 @@ impl ShellRuntime {
                             format,
                             policy: crate::scope::policy(),
                         },
+                    )))
+                }),
+            )?;
+            // HERDR: `WebView.url(id, url)` and `WebView.html(id, html)`.
+            let web_view_runtime = runtime.clone();
+            globals.set(
+                "__web_view",
+                Func::from(move |ctx: Ctx<'_>, id: String, source: String, kind: String| -> JsResult<SpecId> {
+                    let source = match kind.as_str() {
+                        "url" => crate::spec::WebViewSource::Url(source.into()),
+                        "html" => crate::spec::WebViewSource::Html(source.into()),
+                        _ => return Err(Exception::throw_type(&ctx, "WebView source must be url or html")),
+                    };
+                    Ok(upgrade(&web_view_runtime, &ctx)?.push_node(Component::WebView(
+                        crate::spec::WebViewSpec { id: id.into(), source },
                     )))
                 }),
             )?;

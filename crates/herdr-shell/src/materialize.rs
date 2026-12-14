@@ -137,6 +137,8 @@ use gpui_base::{
 
 mod components;
 mod text_view;
+// HERDR: the native web view behind `WebView`.
+mod web_view;
 
 use crate::{
     capability::is_openable_url,
@@ -1086,6 +1088,7 @@ fn materialize_component(
         }
         Component::Module(spec) => materialize_module_component(spec, parts, window, cx),
         Component::TextView(spec) => materialize_text_view(runtime, spec, parts, cx),
+        Component::WebView(spec) => web_view::element(spec, parts.refinement),
         Component::Text(value) => materialize_text_run(value, parts),
         Component::Button(id) => materialize_button(runtime, id, parts, window),
         Component::Link(id) => materialize_link(runtime, id, parts),

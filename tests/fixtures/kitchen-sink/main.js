@@ -17,6 +17,7 @@ import {
   Checkbox,
   Switch,
   TextView,
+  WebView,
   Tabs,
   Tab,
   Progress,
@@ -936,6 +937,14 @@ export default class KitchenSink extends View {
               .on_selection_change((_sel, cx) => cx.notify()),
           )
           .child(TextView.html("ks-html", "<span>html</span>").scrollable(false)),
+      )
+      // WebView (a URL or file, and an HTML string)
+      .child(
+        h_flex()
+          .h(40)
+          .gap(4)
+          .child(WebView.url("ks-web-url", "file:///fixture/project/index.html").w(80))
+          .child(WebView.html("ks-web-html", "<p>html</p>").w(80)),
       )
       // Accordion, Collapsible, Popover, HoverCard, Select, Combobox, DatePicker
       .child(

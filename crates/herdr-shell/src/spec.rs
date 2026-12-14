@@ -228,6 +228,22 @@ impl PartialEq for TextViewSpec {
     }
 }
 
+// HERDR: what a `WebView` shows. `Url` is an http(s) or file URL, or an
+// absolute file path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WebViewSource {
+    Url(SharedString),
+    Html(SharedString),
+}
+
+// HERDR: a native web view. The id names the retained page, as a TextView's
+// names its document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WebViewSpec {
+    pub(crate) id: SharedString,
+    pub(crate) source: WebViewSource,
+}
+
 /// Which constructor produced a node.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Component {
@@ -236,6 +252,8 @@ pub(crate) enum Component {
     VFlex,
     Module(ModuleComponentSpec),
     TextView(TextViewSpec),
+    // HERDR: a native web view (a page, a local HTML file or a PDF).
+    WebView(WebViewSpec),
     /// A retained nested script view. The frozen description keeps the entity
     /// itself alive, so releasing the numeric handle cannot invalidate a frame
     /// that was already published.
@@ -676,6 +694,7 @@ impl Component {
             Component::VFlex => "v_flex",
             Component::Module(_) => "module_component",
             Component::TextView(_) => "TextView",
+            Component::WebView(_) => "WebView",
             Component::ChildView(_) => "child_view",
             Component::Text(_) => "text",
             Component::Registered(component) => component.name(),
@@ -1331,6 +1350,10 @@ impl SpecArena {
                 spec.id,
                 spec.text,
             )),
+            Component::WebView(spec) => out.push_str(&match &spec.source {
+                WebViewSource::Url(url) => format!(" url {:?} {:?}", spec.id, url),
+                WebViewSource::Html(html) => format!(" html {:?} {:?}", spec.id, html),
+            }),
             Component::Text(value)
             | Component::Button(value)
             | Component::Link(value)

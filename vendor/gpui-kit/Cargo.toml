@@ -4,6 +4,7 @@
 members = [
     "crates/base",
     "crates/fps",
+    "crates/webview",
 ]
 resolver = "2"
 

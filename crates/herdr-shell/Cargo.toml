@@ -87,6 +87,15 @@ gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# HERDR: the `WebView` component. macOS only: Wry's Linux backend needs GTK,
+# WebKitGTK and an X11 window, and its Windows one is untested here.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui-webview = { path = "../../vendor/gpui-kit/crates/webview", version = "0.11.0" }
+wry = "0.57.3"
+# Local files load through WebKit directly, so the page can read its folder.
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSURL", "NSURLRequest"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKNavigation", "WKWebView", "objc2-app-kit"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.58.0", features = [
     "Wdk",

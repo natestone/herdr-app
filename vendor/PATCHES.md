@@ -29,6 +29,7 @@ To upgrade a crate later, import the new pristine tarball and replay only the `f
 | `xim-ctext` | `vendor/xim-ctext` | `0.3.0` | 1 | Kept untouched (`zed-xim 0.4.0-zed` still pins `0.3.0`) |
 | `gpui-base` | `vendor/gpui-kit/crates/base` | `832cfdc0` (v0.11.0+) | 27 | Updated `1ccf011 -> 832cfdc0` (B1, B6, B7 dropped; B5 literal HTML; B13–B28, B30 preserve master input, focus, scroll, selection, slider, scrollbar, tab-stop, backspace, and caret behavior; B31 replaces `instant`; tested on Linux via `just test-base`) |
 | `gpui-fps` | `vendor/gpui-kit/crates/fps` | `832cfdc0` (v0.11.0+) | 0 | Updated `1ccf011 -> 832cfdc0` (pristine upstream, 0 patches) |
+| `gpui-webview` | `vendor/gpui-kit/crates/webview` | `832cfdc0` (v0.11.0+) | 1 | Added for the mod `WebView` component; used on macOS only (`crates/herdr-shell/Cargo.toml`). `src/composition.rs` (`gpui-fast` only) is not vendored |
 | `taffy` | *(deleted)* | `0.15.x` (crates.io) | 0 | Dropped — fix is upstream in `taffy 0.15.0` (used by `gpui-pre 0.3.14`) |
 
 ---
@@ -224,6 +225,16 @@ Base import commit: `chore(vendor): import gpui-kit base and fps at 832cfdc0`
 
 - **0 downstream patches** (pristine upstream at `832cfdc0`; all 37 unit tests pass against `gpui-pre =0.3.14`).
 - Can optionally be unvendored in a future cleanup and depended on directly from crates.io (`gpui-fps = "0.11.0"`).
+
+---
+
+### `gpui-webview` (`vendor/gpui-kit/crates/webview`: upstream `longbridge/gpui-kit` @ `832cfdc0`, v0.11.0+)
+
+Import: `Cargo.toml`, `README.md`, `src/{lib,macos,linux,windows}.rs` as upstream. `src/composition.rs` is left out: it is compiled only with `gpui-fast`.
+
+| Crate | Patch | What | Why | Upstream status (`832cfdc0`) | How it's tested | Delete-when |
+| --- | --- | --- | --- | --- | --- | --- |
+| `gpui-webview` | WV1 · `fix(vendor): build gpui-webview on gpui-pre without gpui-kit` | Depends on `gpui` (`gpui-pre`) through the vendor workspace instead of `gpui-kit` (`crates/kit`, not vendored); drops `extern crate gpui_kit as gpui`, the `GPUI_FAST` const assertions, `mod composition`, the `gpui-fast` feature and its optional `objc2`/`objc2-foundation` dependencies; declares the `gpui-fast` cfg value so upstream's branches for it stay in the source without warnings; replaces `[lints] workspace = true`. (`Cargo.toml`, `src/lib.rs`) | Herdr builds on `gpui-pre`, which has no window composition surface, so the native view covers GPUI content in its bounds. | Upstream selects the backend through `gpui-kit`. | `cargo test -p herdr-shell web_view` (URL and path resolution, navigation only on a changed source, page release with its element or window, the notice where there is no native view); a hidden-window run on macOS checked the `WKWebView` frame, file/HTML loads and removal. Linux and Windows sources are unpatched and not built: `herdr-shell` depends on the crate on macOS only. | Herdr vendors `crates/kit`, or upstream supports `gpui-pre` directly. |
 
 ---
 

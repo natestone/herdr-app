@@ -2513,6 +2513,27 @@ const BASE: &str = r#"  /** A row. */
     markdown(id: string, markdown: string): TextViewElement;
   };
   /**
+   * HERDR: a native web view (macOS only; elsewhere it shows a notice).
+   * It fills its parent unless sized. The page is kept while an element with
+   * this `id` stays in the tree and reloads only when the URL or HTML changes;
+   * removing the element closes the page.
+   *
+   * The page is a native view above this window's content: popovers, dialogs
+   * and other elements can't draw over it, and it isn't clipped or rounded
+   * by its parents. While the page has the keyboard, shortcuts don't reach
+   * Herdr; a click outside the page gives the keyboard back.
+   */
+  export const WebView: {
+    /**
+     * Shows an `http(s)://` or `file://` URL, or a local file by absolute
+     * path (HTML, PDF, an image). A local page can load files from its own
+     * folder and the folders below it.
+     */
+    url(id: string, url: string): NativeElement;
+    /** Shows an HTML string. Relative links in it don't resolve. */
+    html(id: string, html: string): NativeElement;
+  };
+  /**
    * A tab list. It holds no selection of its own — each `Tab` is told whether
    * it is selected, and reports activation through `on_click`, so the script
    * keeps the selected index in its own state.
@@ -4866,6 +4887,26 @@ mod tests {
             .0;
         assert!(text_view.contains("raw_html(value?: boolean): this;"));
         assert!(declarations.contains("html(id: string, html: string): TextViewElement;"));
+    }
+
+    // HERDR: `WebView` is declared where the runtime exports it, with both
+    // constructors and none of TextView's behaviors.
+    #[test]
+    fn web_view_is_declared_with_both_constructors() {
+        let declarations = declarations();
+        let base = declarations
+            .split_once("declare module \"gpui-base\"")
+            .expect("gpui-base module")
+            .1;
+        let web_view = base
+            .split_once("export const WebView: {")
+            .expect("WebView declaration")
+            .1
+            .split_once("\n  };")
+            .expect("end of WebView declaration")
+            .0;
+        assert!(web_view.contains("url(id: string, url: string): NativeElement;"));
+        assert!(web_view.contains("html(id: string, html: string): NativeElement;"));
     }
 
     #[test]
