@@ -1,0 +1,44 @@
+[package]
+name = "gpui-webview"
+description = "WebView support for GPUI, based on Wry."
+keywords = ["webview", "gpui", "wry"]
+license = "Apache-2.0"
+documentation = "https://docs.rs/gpui-webview"
+homepage = "https://gpui-kit.com"
+repository = "https://github.com/longbridge/gpui-kit/tree/main/crates/webview"
+readme = "README.md"
+edition.workspace = true
+publish = true
+version = "0.11.0"
+
+# HERDR: upstream's `gpui-fast` cfg branches stay in the source, for a small
+# diff, with no feature to enable them.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("gpui-fast"))'] }
+
+[features]
+# HERDR: no `gpui-fast` feature. Herdr builds on gpui-pre, which has no window
+# composition surface, so the native view covers GPUI content in its bounds.
+inspector = ["wry/devtools"]
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+# HERDR: gpui-pre directly; `crates/kit` (the backend selector) is not vendored.
+gpui.workspace = true
+log = "0.4"
+wry = "0.57.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# HERDR: objc2 and objc2-foundation were only for `gpui-fast` composition.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSView"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gdkx11 = "0.18"
+gtk = "0.18"
+x11 = { version = "2.21", features = ["xlib"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi"] }

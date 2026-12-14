@@ -1391,6 +1391,13 @@ text in that view gives you. When `s.range` is present, use
 Markdown source range, including offsets found with `markdown.indexOf(query)`.
 When `s.position` is present, place a popup with
 `openOverlay({ mod: "selection-actions", kind: "popup", at: s.position })`.
+`WebView.url(id, url)` (macOS) shows a web page or a local HTML, PDF or image
+file (`https://…`, `file://…` or an absolute path) in a native web view;
+`WebView.html(id, html)` shows an HTML string. It fills its parent unless
+sized, keeps its page while an element with that `id` stays in the tree, and
+reloads only when the URL or HTML changes. Nothing draws over it (popovers,
+dialogs, rounded corners), so give it its own area, and don't render it while
+an overlay should cover it.
 `EditorState.new({
 language, value, readonly, font_family: settings().font_family, syntax: {
 keyword: theme().ansi5, ... } })` + `Editor.new(state)` is a code view (readonly)

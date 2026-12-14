@@ -241,6 +241,43 @@ export default class RichText extends View {
     assert!(tree.contains(":on_link_click(fn)"), "{tree}");
 }
 
+// HERDR: a WebView records its source, and a window with no native view
+// (as here) draws a notice instead of a page.
+#[gpui::test]
+fn web_view_records_its_source_and_draws_without_a_native_window(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { WebView } from "gpui-base";
+export default class Pages extends View {
+  render() {
+    return div().size_full()
+      .child(WebView.url("doc", "file:///tmp/report.pdf").h(200))
+      .child(WebView.html("inline", "<h1>Hello</h1>"));
+  }
+}
+"#;
+    let view_type = runtime.load_source("web-view.js", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    let tree = context
+        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
+        .expect("render");
+    assert!(tree.contains(r#"WebView url "doc" "file:///tmp/report.pdf""#), "{tree}");
+    assert!(tree.contains(r#"WebView html "inline" "<h1>Hello</h1>""#), "{tree}");
+
+    let view = context
+        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
+        .expect("instantiate view");
+    draw(&mut context, &view);
+    draw(&mut context, &view);
+}
+
 fn mount_text_view_link(
     cx: &mut TestAppContext,
     source: &str,

@@ -20801,6 +20801,27 @@ declare module "gpui-base" {
     markdown(id: string, markdown: string): TextViewElement;
   };
   /**
+   * HERDR: a native web view (macOS only; elsewhere it shows a notice).
+   * It fills its parent unless sized. The page is kept while an element with
+   * this `id` stays in the tree and reloads only when the URL or HTML changes;
+   * removing the element closes the page.
+   *
+   * The page is a native view above this window's content: popovers, dialogs
+   * and other elements can't draw over it, and it isn't clipped or rounded
+   * by its parents. While the page has the keyboard, shortcuts don't reach
+   * Herdr; a click outside the page gives the keyboard back.
+   */
+  export const WebView: {
+    /**
+     * Shows an `http(s)://` or `file://` URL, or a local file by absolute
+     * path (HTML, PDF, an image). A local page can load files from its own
+     * folder and the folders below it.
+     */
+    url(id: string, url: string): NativeElement;
+    /** Shows an HTML string. Relative links in it don't resolve. */
+    html(id: string, html: string): NativeElement;
+  };
+  /**
    * A tab list. It holds no selection of its own — each `Tab` is told whether
    * it is selected, and reports activation through `on_click`, so the script
    * keeps the selected index in its own state.
