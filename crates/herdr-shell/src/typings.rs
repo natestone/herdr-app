@@ -4889,6 +4889,26 @@ mod tests {
         assert!(declarations.contains("html(id: string, html: string): TextViewElement;"));
     }
 
+    // HERDR: `WebView` is declared where the runtime exports it, with both
+    // constructors and none of TextView's behaviors.
+    #[test]
+    fn web_view_is_declared_with_both_constructors() {
+        let declarations = declarations();
+        let base = declarations
+            .split_once("declare module \"gpui-base\"")
+            .expect("gpui-base module")
+            .1;
+        let web_view = base
+            .split_once("export const WebView: {")
+            .expect("WebView declaration")
+            .1
+            .split_once("\n  };")
+            .expect("end of WebView declaration")
+            .0;
+        assert!(web_view.contains("url(id: string, url: string): NativeElement;"));
+        assert!(web_view.contains("html(id: string, html: string): NativeElement;"));
+    }
+
     #[test]
     fn view_lifecycle_declaration_matches_runtime_calls() {
         let declarations = base_declarations();

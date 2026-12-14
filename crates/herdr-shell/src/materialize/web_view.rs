@@ -6,15 +6,17 @@
 //! closed when the element leaves the tree or its window closes.
 //!
 //! macOS only. Wry's Linux backend needs GTK, WebKitGTK and an X11 window, and
-//! its Windows one is untested here; both show a notice instead.
+//! its Windows one is untested here; both show a notice instead. What is
+//! loaded, and when, is decided here for every platform; `platform` only
+//! owns the native view.
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, ParentElement as _, Pixels, Refineable as _, StyleRefinement,
-    Styled as _, Window, div,
+    IntoElement, LayoutId, ParentElement as _, Pixels, Refineable as _, SharedString,
+    StyleRefinement, Styled as _, Window, div,
 };
 
-use crate::spec::WebViewSpec;
+use crate::spec::{WebViewSource, WebViewSpec};
 
 pub(super) fn element(spec: WebViewSpec, refinement: StyleRefinement) -> AnyElement {
     WebViewHost {
@@ -50,7 +52,7 @@ impl Element for WebViewHost {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let content = platform::content(&self.spec, window, cx);
+        let content = content(&self.spec, window, cx);
         // Fills its parent unless the script sizes it.
         let mut frame = div().size_full();
         frame.style().refine(&self.refinement);
@@ -90,27 +92,177 @@ impl Element for WebViewHost {
     }
 }
 
-/// Shown where the page can't be: another platform, or a window with no
-/// native view (tests, headless capture).
-fn notice(text: impl Into<gpui::SharedString>) -> AnyElement {
+/// The retained page behind one element id.
+struct Page {
+    /// The native view, or why there is none: another platform, or a window
+    /// with no native view (tests, headless capture).
+    native: Result<platform::Native, SharedString>,
+    /// What the page was last told to load: only a change navigates.
+    shown: Option<WebViewSource>,
+}
+
+impl Page {
+    fn open(window: &mut Window, cx: &mut App) -> Self {
+        #[cfg(test)]
+        probe::LIVE.set(probe::LIVE.get() + 1);
+        Self {
+            native: platform::open(window, cx),
+            shown: None,
+        }
+    }
+
+    /// What to load for `source`, or `None` when the page already shows it.
+    fn navigate(&mut self, source: &WebViewSource) -> Option<Load> {
+        if self.shown.as_ref() == Some(source) {
+            return None;
+        }
+        self.shown = Some(source.clone());
+        Some(Load::for_source(source))
+    }
+}
+
+#[cfg(test)]
+impl Drop for Page {
+    fn drop(&mut self) {
+        probe::LIVE.set(probe::LIVE.get() - 1);
+    }
+}
+
+fn content(spec: &WebViewSpec, window: &mut Window, cx: &mut App) -> AnyElement {
+    let page = window.use_keyed_state("page", cx, |window, cx| Page::open(window, cx));
+    page.update(cx, |page, cx| {
+        if let Some(load) = page.navigate(&spec.source) {
+            #[cfg(test)]
+            probe::LOADS.with_borrow_mut(|loads| loads.push(load.clone()));
+            if let Ok(native) = &page.native {
+                native.load(load, cx);
+            }
+        }
+        match &page.native {
+            Ok(native) => native.element(),
+            Err(reason) => {
+                #[cfg(test)]
+                probe::NOTICE.set(Some(reason.clone()));
+                notice(reason.clone())
+            }
+        }
+    })
+}
+
+/// Shown where the page can't be.
+fn notice(text: SharedString) -> AnyElement {
     div()
         .size_full()
         .flex()
         .items_center()
         .justify_center()
         .opacity(0.6)
-        .child(text.into())
+        .child(text)
         .into_any_element()
+}
+
+/// One navigation, with nothing left to decide for the native view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Load {
+    Html(String),
+    /// Any URL that is not a local file.
+    Url(String),
+    /// A local file, and the folder the page may read from: its own, so the
+    /// styles and images next to it load as they do in a browser.
+    File { url: String, folder: String },
+}
+
+impl Load {
+    fn for_source(source: &WebViewSource) -> Self {
+        match source {
+            WebViewSource::Html(html) => Load::Html(html.to_string()),
+            WebViewSource::Url(url) => resolve(url).unwrap_or_else(|| {
+                tracing::warn!("WebView: not an absolute URL or path: {url:?}");
+                Load::Html(error_page(url))
+            }),
+        }
+    }
+}
+
+/// Resolves what `WebView.url` was given: a URL with a scheme, or an absolute
+/// file path. `None` for anything else (`~/…`, a relative path, no text).
+fn resolve(source: &str) -> Option<Load> {
+    let source = source.trim();
+    let url = if source.starts_with('/') {
+        // Not `Url::from_file_path`, which rejects this form on Windows. A
+        // path's `%`, `?` and `#` are part of the name, not URL syntax.
+        let mut url = reqwest::Url::parse("file:///").ok()?;
+        url.set_path(
+            &source
+                .replace('%', "%25")
+                .replace('\\', "%5C")
+                .replace('?', "%3F")
+                .replace('#', "%23"),
+        );
+        url
+    } else {
+        reqwest::Url::parse(source).ok()?
+    };
+    if url.scheme() != "file" {
+        return Some(Load::Url(url.into()));
+    }
+    let mut folder = url.join(".").ok()?;
+    folder.set_query(None);
+    folder.set_fragment(None);
+    Some(Load::File {
+        url: url.into(),
+        folder: folder.into(),
+    })
+}
+
+/// The page shown in place of a `WebView.url` that can't be resolved.
+fn error_page(source: &str) -> String {
+    let source = source
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        "<body style=\"font: 13px system-ui; color: gray; margin: 16px\">\
+         Not an absolute URL or file path: {source}</body>"
+    )
+}
+
+/// What the tests observe of pages that have no native view to inspect.
+#[cfg(test)]
+mod probe {
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        /// Retained pages alive on this thread.
+        pub(super) static LIVE: Cell<usize> = const { Cell::new(0) };
+        /// Every navigation, in order.
+        pub(super) static LOADS: RefCell<Vec<super::Load>> = const { RefCell::new(Vec::new()) };
+        /// The notice last drawn in place of a page.
+        pub(super) static NOTICE: Cell<Option<gpui::SharedString>> = const { Cell::new(None) };
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use gpui::{AnyElement, App, Window};
+    use gpui::{AnyElement, App, SharedString, Window};
 
-    use crate::spec::WebViewSpec;
+    pub(super) const UNAVAILABLE: &str = "WebView is only available on macOS";
 
-    pub(super) fn content(_: &WebViewSpec, _: &mut Window, _: &mut App) -> AnyElement {
-        super::notice("WebView is only available on macOS")
+    /// Never constructed: there is no native view on this platform.
+    pub(super) enum Native {}
+
+    pub(super) fn open(_: &mut Window, _: &mut App) -> Result<Native, SharedString> {
+        Err(UNAVAILABLE.into())
+    }
+
+    impl Native {
+        pub(super) fn load(&self, _: super::Load, _: &App) {
+            match *self {}
+        }
+
+        pub(super) fn element(&self) -> AnyElement {
+            match *self {}
+        }
     }
 }
 
@@ -119,90 +271,71 @@ mod platform {
     use gpui::{AnyElement, App, AppContext as _, Entity, IntoElement as _, SharedString, Window};
     use objc2_foundation::{NSString, NSURL, NSURLRequest};
 
-    use crate::spec::{WebViewSource, WebViewSpec};
+    use super::Load;
 
-    #[derive(Default)]
-    struct Page {
-        view: Option<Entity<gpui_webview::WebView>>,
-        /// What the page was last told to load: only a change navigates.
-        shown: Option<WebViewSource>,
-        error: Option<SharedString>,
-    }
+    pub(super) struct Native(Entity<gpui_webview::WebView>);
 
-    pub(super) fn content(spec: &WebViewSpec, window: &mut Window, cx: &mut App) -> AnyElement {
-        let page = window.use_keyed_state("page", cx, |_, _| Page::default());
-        page.update(cx, |page, cx| {
-            if page.view.is_none() && page.error.is_none() {
-                match build(window, cx) {
-                    Ok(view) => page.view = Some(cx.new(|_| view)),
-                    Err(error) => {
-                        tracing::warn!("WebView {:?} unavailable: {error:#}", spec.id);
-                        page.error = Some(format!("WebView unavailable: {error:#}").into());
-                    }
-                }
-            }
-            if let Some(view) = &page.view
-                && page.shown.as_ref() != Some(&spec.source)
-            {
-                navigate(view.read(cx).raw(), &spec.source);
-                page.shown = Some(spec.source.clone());
-            }
-            match (&page.view, &page.error) {
-                (Some(view), _) => view.clone().into_any_element(),
-                (None, error) => super::notice(error.clone().unwrap_or_default()),
-            }
-        })
-    }
-
-    fn build(window: &mut Window, cx: &mut App) -> anyhow::Result<gpui_webview::WebView> {
+    pub(super) fn open(window: &mut Window, cx: &mut App) -> Result<Native, SharedString> {
         use wry::raw_window_handle::HasWindowHandle;
 
-        // A test or headless window has no native view to host the page.
-        HasWindowHandle::window_handle(&*window)
-            .map_err(|error| anyhow::anyhow!("this window has no native view ({error})"))?;
-        gpui_webview::WebView::build(wry::WebViewBuilder::new(), window, cx)
-            .map_err(|error| anyhow::anyhow!("{error}"))
-    }
-
-    /// Wry's `load_url` panics on a string that isn't a URL and loads files
-    /// without read access to their folder, so navigation goes to WebKit here.
-    fn navigate(webview: &wry::WebView, source: &WebViewSource) {
-        use wry::WebViewExtMacOS as _;
-
-        let url = match source {
-            WebViewSource::Html(html) => {
-                let _ = webview.load_html(html);
-                return;
+        // A test or headless window has no native view to host the page. That
+        // is expected there, and the notice says it: not a warning.
+        if let Err(error) = HasWindowHandle::window_handle(&*window) {
+            return Err(
+                format!("WebView unavailable: this window has no native view ({error})").into(),
+            );
+        }
+        match gpui_webview::WebView::build(wry::WebViewBuilder::new(), window, cx) {
+            Ok(view) => Ok(Native(cx.new(|_| view))),
+            Err(error) => {
+                tracing::warn!("WebView unavailable: {error}");
+                Err(format!("WebView unavailable: {error}").into())
             }
-            WebViewSource::Url(url) => url.trim(),
-        };
-        let target = if url.starts_with('/') {
-            Some(NSURL::fileURLWithPath(&NSString::from_str(url)))
-        } else {
-            NSURL::URLWithString(&NSString::from_str(url)).filter(|url| url.scheme().is_some())
-        };
-        let Some(target) = target else {
-            tracing::warn!("WebView: not an absolute URL or path: {url:?}");
-            let _ = webview.load_html(&format!(
-                "<body style=\"font: 13px system-ui; color: gray; margin: 16px\">\
-                 Not an absolute URL or file path: {}</body>",
-                escape_html(url),
-            ));
-            return;
-        };
-        let native = webview.webview();
-        if target.isFileURL() {
-            // The page may load what sits next to it (styles, images), as in a browser.
-            let folder = target
-                .URLByDeletingLastPathComponent()
-                .unwrap_or_else(|| target.clone());
-            unsafe { native.loadFileURL_allowingReadAccessToURL(&target, &folder) };
-        } else {
-            unsafe { native.loadRequest(&NSURLRequest::requestWithURL(&target)) };
         }
     }
 
-    fn escape_html(text: &str) -> String {
-        text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    impl Native {
+        /// Wry's `load_url` panics on a string that isn't a URL and loads files
+        /// without read access to their folder, so navigation goes to WebKit here.
+        pub(super) fn load(&self, load: Load, cx: &App) {
+            use wry::WebViewExtMacOS as _;
+
+            let webview = self.0.read(cx).raw();
+            let url = |text: &str| NSURL::URLWithString(&NSString::from_str(text));
+            match &load {
+                Load::Html(html) => {
+                    let _ = webview.load_html(html);
+                }
+                Load::Url(target) => match url(target) {
+                    Some(target) => unsafe {
+                        webview
+                            .webview()
+                            .loadRequest(&NSURLRequest::requestWithURL(&target));
+                    },
+                    None => refused(webview, target),
+                },
+                Load::File { url: file, folder } => match (url(file), url(folder)) {
+                    (Some(file), Some(folder)) => unsafe {
+                        webview
+                            .webview()
+                            .loadFileURL_allowingReadAccessToURL(&file, &folder);
+                    },
+                    _ => refused(webview, file),
+                },
+            }
+        }
+
+        pub(super) fn element(&self) -> AnyElement {
+            self.0.clone().into_any_element()
+        }
+    }
+
+    /// WebKit didn't take a URL that parsed: say so on the page.
+    fn refused(webview: &wry::WebView, url: &str) {
+        tracing::warn!("WebView: WebKit rejected {url:?}");
+        let _ = webview.load_html(&super::error_page(url));
     }
 }
+
+#[cfg(test)]
+mod tests;
