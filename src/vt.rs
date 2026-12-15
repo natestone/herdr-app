@@ -599,14 +599,20 @@ struct Row {
     wraps: bool,
 }
 
+/// What a program draws beside its text, not in it: blanks, and the lines of
+/// a box or a quote bar (box drawing and block elements).
+fn margin(c: char) -> bool {
+    c == ' ' || ('\u{2500}'..='\u{259F}').contains(&c)
+}
+
 /// The text of `rows` and where each character shows. Where a row doesn't
-/// wrap, it loses its trailing blanks and the next row its leading ones, so
-/// a path a program broke across them reads whole.
+/// wrap, it loses its trailing margin and the next row its leading one, so
+/// a path a program broke across them reads whole, also inside a box.
 fn link_text(rows: &[Row]) -> (String, Vec<Spot>) {
     let mut text = String::new();
     let mut spots = Vec::new();
     for (i, row) in rows.iter().enumerate() {
-        let blank = |s: &Spot| row.text[s.byte..].starts_with(' ');
+        let blank = |s: &Spot| row.text[s.byte..].starts_with(margin);
         let start = if i > 0 && !rows[i - 1].wraps { row.spots.iter().position(|s| !blank(s)).unwrap_or(row.spots.len()) } else { 0 };
         let end = if i + 1 < rows.len() && !row.wraps { row.spots.iter().rposition(|s| !blank(s)).map_or(0, |e| e + 1) } else { row.spots.len() };
         if start >= end {
@@ -629,6 +635,16 @@ impl Row {
         const EDGE: u16 = 4;
         self.wraps || self.spots.iter().rev().find(|s| !self.text[s.byte..].starts_with(' ')).is_some_and(|s| s.x + s.width + EDGE >= cols)
     }
+
+    /// The cells from the first to the last that aren't margin: the room the
+    /// program gave this line.
+    fn room(&self) -> usize {
+        let inked = |s: &&Spot| !self.text[s.byte..].starts_with(margin);
+        match (self.spots.iter().find(inked), self.spots.iter().rev().find(inked)) {
+            (Some(a), Some(b)) => (b.x + b.width - a.x) as usize,
+            _ => 0,
+        }
+    }
 }
 
 /// The run of text without whitespace at byte `at`; empty on whitespace.
@@ -645,6 +661,9 @@ fn word_range(text: &str, at: usize) -> std::ops::Range<usize> {
 pub enum LinkScan {
     Plain,
     Joined,
+    /// Joined, and the word is longer than any of its lines had room for: it
+    /// can't have fit on one, so the break is inside it and not between words.
+    Broken,
     Unresolved,
 }
 
@@ -1367,7 +1386,7 @@ impl Vt {
         const BROKEN: u32 = 4;
         let word = word_range(&text, spots[at].byte);
         let mut above = Vec::new();
-        if text[..word.start].trim().is_empty() {
+        if text[..word.start].trim_matches(margin).is_empty() {
             for y in (first.saturating_sub(BROKEN)..first).rev() {
                 match self.link_row(y) {
                     Some(row) if row.full(self.cols) => above.push(row),
@@ -1376,7 +1395,7 @@ impl Vt {
             }
         }
         let mut below = Vec::new();
-        if text[word.end..].trim().is_empty() && rows.last().is_some_and(|row| row.full(self.cols)) {
+        if text[word.end..].trim_matches(margin).is_empty() && rows.last().is_some_and(|row| row.full(self.cols)) {
             for y in last + 1..=last + BROKEN {
                 let Some(row) = self.link_row(y) else { break };
                 let full = row.full(self.cols);
@@ -1393,30 +1412,33 @@ impl Vt {
         // slash doesn't stop at the folder before it. A join that leaves the
         // hovered word as it was can't find anything new.
         let mut tried = vec![text[word].to_owned()];
-        let mut best: Option<(LinkHit, String, Vec<Spot>, usize)> = None;
+        let mut best: Option<(LinkHit, String, Vec<Spot>, usize, LinkScan)> = None;
         // Whether `find` last saw the link we'd return: it may keep what it saw.
         let mut fresh = true;
         for joined in 1..=up_most + down_most {
             for up in joined.saturating_sub(down_most)..=joined.min(up_most) {
                 let start = up_most - up;
-                let (text, spots) = link_text(&rows[start..start + group + joined]);
+                let lines = &rows[start..start + group + joined];
+                let (text, spots) = link_text(lines);
                 let Some(at) = spots.iter().position(|s| s.y == hovered && s.x <= col && col < s.x + s.width) else { continue };
                 let word = &text[word_range(&text, spots[at].byte)];
                 if tried.iter().any(|t| t == word) {
                     continue;
                 }
                 tried.push(word.to_owned());
-                let Some(found) = self.link_in(&text, &spots, top, at, &mut find, LinkScan::Joined) else { continue };
+                let room = lines.iter().map(Row::room).max().unwrap_or(0);
+                let scan = if word.chars().count() > room { LinkScan::Broken } else { LinkScan::Joined };
+                let Some(found) = self.link_in(&text, &spots, top, at, &mut find, scan) else { continue };
                 let longest = best.as_ref().map(|b| &b.0).or(hit.as_ref()).map_or(0, |h| h.target.len());
                 fresh = found.target.len() > longest;
                 if fresh {
-                    best = Some((found, text, spots, at));
+                    best = Some((found, text, spots, at, scan));
                 }
             }
         }
         match best {
             Some((found, ..)) if fresh => Some(found),
-            Some((_, text, spots, at)) => self.link_in(&text, &spots, top, at, &mut find, LinkScan::Joined),
+            Some((_, text, spots, at, scan)) => self.link_in(&text, &spots, top, at, &mut find, scan),
             None if fresh => hit,
             None => self.link_in(&text, &spots, top, at, &mut find, LinkScan::Plain),
         }.or_else(|| self.link_in(&text, &spots, top, at, &mut find, LinkScan::Unresolved))
@@ -3229,6 +3251,51 @@ mod tests {
     }
 
     #[test]
+    fn links_join_inside_a_box_or_beside_a_quote_bar() {
+        // Claude Code's question dialog: a bar down the left of every line.
+        let mut vt = Vt::new(20, 4);
+        vt.write("\u{258f} see /tmp/abc/de\r\n\u{258f} fg/x.png ok".as_bytes());
+        let whole = |text: &str, at: usize, _| {
+            let range = crate::links::find(text, at)?;
+            (&text[range.clone()] == "/tmp/abc/defg/x.png").then_some(range)
+        };
+        for (col, row) in [(8, 0), (3, 1)] {
+            let hit = vt.link_at(col, row, whole).unwrap();
+            assert_eq!(hit.target, "/tmp/abc/defg/x.png");
+            assert_eq!(hit.spans, vec![(0, 6, 16), (1, 2, 9)]);
+        }
+        // A box: a border on both sides.
+        let mut vt = Vt::new(20, 4);
+        vt.write("\u{2502} see /tmp/abc/de \u{2502}\r\n\u{2502} fg/x.png ok     \u{2502}".as_bytes());
+        for (col, row) in [(8, 0), (3, 1)] {
+            assert_eq!(vt.link_at(col, row, whole).unwrap().target, "/tmp/abc/defg/x.png");
+        }
+    }
+
+    #[test]
+    fn a_join_inside_a_word_is_told_from_one_between_words() {
+        let scans = |vt: &Vt, col, row| {
+            let mut seen = Vec::new();
+            vt.link_at(col, row, |text: &str, at: usize, scan| {
+                seen.push((scan, text[word_range(text, at)].to_owned()));
+                None
+            });
+            seen
+        };
+        // Longer than its line had room for: the program broke the word itself.
+        let mut vt = Vt::new(20, 4);
+        vt.write(b"  at http://h.io/abc\r\n  def/ghi.md. Push?");
+        assert!(scans(&vt, 8, 0).contains(&(LinkScan::Broken, "http://h.io/abcdef/ghi.md.".into())));
+        assert!(scans(&vt, 3, 1).contains(&(LinkScan::Broken, "http://h.io/abcdef/ghi.md.".into())));
+        // Short enough to have fit: it may be two words, one ending its line.
+        let mut vt = Vt::new(20, 4);
+        vt.write(b"  go to http://h.io\r\n  now and then come");
+        let seen = scans(&vt, 10, 0);
+        assert!(seen.contains(&(LinkScan::Joined, "http://h.ionow".into())));
+        assert!(!seen.iter().any(|(scan, _)| *scan == LinkScan::Broken));
+    }
+
+    #[test]
     fn a_resolved_join_wins_over_an_unresolved_match() {
         let mut vt = Vt::new(20, 4);
         vt.write(b"  see /tmp/abc/de\r\n  fg/x.png ok");
@@ -3288,7 +3355,7 @@ mod tests {
         let seen = std::cell::RefCell::new(String::new());
         // Joined, a shorter link than the row's own: the row's wins.
         let find = |text: &str, at: usize, scan| {
-            let range = if scan == LinkScan::Joined { at..at + 1 } else { crate::links::word(text, at)? };
+            let range = if matches!(scan, LinkScan::Joined | LinkScan::Broken) { at..at + 1 } else { crate::links::word(text, at)? };
             *seen.borrow_mut() = text[range.clone()].to_owned();
             Some(range)
         };
