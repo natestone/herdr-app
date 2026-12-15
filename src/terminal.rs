@@ -1491,7 +1491,10 @@ impl TerminalView {
             {
                 let eligible = match scan {
                     LinkScan::Plain => link.native.is_some(),
+                    // A join between two words can't be told from a broken path
+                    // unless the file is there; one inside a word can, so a URL counts.
                     LinkScan::Joined => matches!(link.native, Some(links::Target::File(_))),
+                    LinkScan::Broken => link.native.is_some(),
                     LinkScan::Unresolved => link.native.is_none(),
                 };
                 if eligible {
@@ -3790,6 +3793,31 @@ mod tests {
         }
         assert!(ended);
         assert!(rx.is_closed() && rx.is_empty());
+    }
+
+    #[gpui::test]
+    fn a_url_a_program_broke_inside_a_word_is_one_link(cx: &mut gpui::TestAppContext) {
+        use super::{LinkTarget, TerminalView};
+        use crate::links;
+        use gpui::*;
+
+        let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (24, 5), cx));
+        view.update(cx, |view, _| {
+            // Claude Code's question dialog: a bar down the left, the URL cut at the width.
+            view.grid.borrow_mut().vt.write("\u{258f} draft: http://h.io/abc\r\n\u{258f} def/ghi.md. Push it?\r\n\r\n\u{258f} now see http://h.io/a\r\n\u{258f} bc and so on".as_bytes());
+            let hit = |view: &TerminalView, col: f32, row: f32| {
+                view.link_at_with(point(px(9.0 * col + 1.0), px(18.0 * row + 1.0)), |path| Some(links::resolve(path, view.cwd.as_deref(), false)))
+                    .map(|(target, _)| target)
+            };
+            for (col, row) in [(12.0, 0.0), (4.0, 1.0)] {
+                let Some(LinkTarget::External(url)) = hit(view, col, row) else { panic!("missing broken link") };
+                assert_eq!(url.native, Some(links::Target::Url("http://h.io/abcdef/ghi.md".into())));
+            }
+            // A URL that ends its line stays apart from the word under it.
+            let Some(LinkTarget::External(url)) = hit(view, 14.0, 3.0) else { panic!("missing link") };
+            assert_eq!(url.native, Some(links::Target::Url("http://h.io/a".into())));
+            assert!(hit(view, 3.0, 4.0).is_none());
+        });
     }
 
     #[gpui::test]
