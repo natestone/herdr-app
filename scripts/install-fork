@@ -1,30 +1,68 @@
 #!/bin/bash
-# Our build of Herdr: installs it like scripts/install-macos, then numbers it.
+# Builds and installs this fork of Herdr as its own app, "Herdr SU", in
+# ~/Applications. It has its own name and bundle ID so it is never mistaken
+# for the official Herdr, and can sit next to it. (Both use ~/.config/herdr-app,
+# so run one at a time.)
 #
 # The version is upstream's (Cargo.toml), since the app uses it to name the
 # layouts it migrates. The build number is the number of commits on the
-# branch being built, so it goes up with every change of ours or theirs.
-# Finder's Get Info shows both; `defaults read ~/Applications/Herdr.app/Contents/Info HerdrBuild`
-# also names the commit.
+# branch being built, so it goes up with every change. Finder's Get Info
+# shows both; this also names the commit:
+#   defaults read ~/Applications/Herdr\ SU.app/Contents/Info HerdrBuild
+#
+# Needs: Rust (the version in rust-toolchain.toml), Zig 0.16, and the
+# vendor/ghostty submodule (git submodule update --init --depth 1).
 set -euo pipefail
+[[ $(uname -s) == Darwin ]] || { echo 'This installer requires macOS.' >&2; exit 1; }
 cd "$(dirname "$0")/.."
-export PATH="/opt/homebrew/opt/zig@0.16/bin:/opt/homebrew/opt/rustup/bin:$PATH"
+for d in /opt/homebrew/opt/zig@0.16/bin /opt/homebrew/opt/rustup/bin; do [ -d "$d" ] && PATH="$d:$PATH"; done
+
+NAME="Herdr SU"
+ID="com.stoneumbrella.herdr-app"
 
 if [ -n "$(git status --porcelain -- src crates vendor Cargo.toml Cargo.lock)" ]; then
   echo "Uncommitted changes: commit first, so the build number names a commit." >&2
   exit 1
 fi
-bash scripts/install-macos
+cargo build --release --locked
 
-app="$HOME/Applications/Herdr.app"
-plist="$app/Contents/Info.plist"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 build=$(git rev-list --count HEAD)
 commit=$(git rev-parse --short HEAD)
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build" "$plist"
-/usr/libexec/PlistBuddy -c "Delete :HerdrBuild" "$plist" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Add :HerdrBuild string $version ($build) $commit $(git branch --show-current)" "$plist"
+branch=$(git branch --show-current)
+
+app="$HOME/Applications/$NAME.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$HOME/.local/bin"
+# Replace atomically so installing does not interrupt a running copy. The
+# program inside keeps the name Herdr: scripts find the running app by it.
+cp target/release/herdr-app "$app/Contents/MacOS/Herdr.new"
+mv -f "$app/Contents/MacOS/Herdr.new" "$app/Contents/MacOS/Herdr"
+chmod +x "$app/Contents/MacOS/Herdr"
+cp assets/icons/Herdr.icns "$app/Contents/Resources/Herdr.icns"
+
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleExecutable</key><string>Herdr</string>
+    <key>CFBundleIdentifier</key><string>$ID</string>
+    <key>CFBundleName</key><string>$NAME</string>
+    <key>CFBundleDisplayName</key><string>$NAME</string>
+    <key>CFBundleIconFile</key><string>Herdr</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$build</string>
+    <key>HerdrBuild</key><string>$version ($build) $commit $branch</string>
+    <key>NSMicrophoneUsageDescription</key><string>Terminal programs running in Herdr can use the microphone, for example for voice input.</string>
+    <key>NSCameraUsageDescription</key><string>Terminal programs running in Herdr can use the camera.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Terminal programs running in Herdr can use AppleScript to control other apps.</string>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>LSEnvironment</key><dict/></dict></plist>
+PLIST
+# Finder does not inherit a login shell's PATH; hc must still be discoverable.
+/usr/libexec/PlistBuddy -c "Add :LSEnvironment:PATH string $HOME/.local/bin:/opt/homebrew/bin:$PATH" "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
+ln -sfn "$app/Contents/MacOS/Herdr" "$HOME/.local/bin/herdr-app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
-echo "Herdr $version ($build) from $commit"
+echo "Installed $app: $NAME $version ($build) from $commit. Quit Herdr and open $NAME to use it."
