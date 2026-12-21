@@ -29,7 +29,10 @@ static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
         "{rooted}(?:{dotted}{path_chars}+{dotted_spaces}{no_trailing_colon}|{undotted}{path_chars}+{any_spaces}{no_trailing_colon})"
     );
     let bare_path = format!(r"{dotted}(?<!\$\d*)(?<!\w)[\w][\w\-.]*\/{path_chars}+{no_trailing_colon}");
-    Regex::new(&format!("{scheme_url}|{rooted_path}|{bare_path}")).expect("link pattern")
+    // HERDR(fork): `my-mac:/Users/me/plot.png` names the machine a file is on, as
+    // scp does. It reads as one link, so a mod can fetch the file from there.
+    let host = r"(?:(?<![\w.\-/:~])[A-Za-z][\w.\-]*:(?=/[^/]|~/))?";
+    Regex::new(&format!("{scheme_url}|{host}{rooted_path}|{bare_path}")).expect("link pattern")
 });
 
 /// The link in `text` that covers byte `at`.
@@ -519,6 +522,21 @@ fn open_system(arg: &std::ffi::OsStr) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_may_name_its_machine() {
+        let text = "saved my-mac:/Users/me/out/plot.png\nthen bigdog:~/notes.md\nPATH=/usr/bin:/bin";
+        let link = |word: &str| {
+            let at = text.find(word).unwrap();
+            find(text, at).map(|r| &text[r])
+        };
+        assert_eq!(link("Users"), Some("my-mac:/Users/me/out/plot.png"));
+        assert_eq!(link("my-mac"), Some("my-mac:/Users/me/out/plot.png"));
+        assert_eq!(link("notes"), Some("bigdog:~/notes.md"));
+        // A list of folders is not a machine and its path.
+        assert_eq!(link("usr"), Some("/usr/bin:/bin"));
+        assert_eq!(resolve("my-mac:/Users/me/out/plot.png", None, false).native, Some(Target::Url("my-mac:/Users/me/out/plot.png".into())));
+    }
 
     #[test]
     fn guest_file_urls_convert_decoded_paths_before_opening() {
