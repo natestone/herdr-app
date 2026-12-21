@@ -22,6 +22,7 @@ part of the app: see `examples/viewer/` on the `webview` branch.
     brew install rustup zig@0.16
     git clone -b local https://github.com/natestone/herdr-app.git
     cd herdr-app
+    rustup toolchain install 1.95.0 && rustup override set 1.95.0
     git submodule update --init --depth 1
     scripts/install-fork
 

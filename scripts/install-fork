@@ -10,7 +10,7 @@
 # shows both; this also names the commit:
 #   defaults read ~/Applications/Herdr\ SU.app/Contents/Info HerdrBuild
 #
-# Needs: Rust (the version in rust-toolchain.toml), Zig 0.16, and the
+# Needs: Rust 1.95 (rustup override set 1.95.0), Zig 0.16, and the
 # vendor/ghostty submodule (git submodule update --init --depth 1).
 set -euo pipefail
 [[ $(uname -s) == Darwin ]] || { echo 'This installer requires macOS.' >&2; exit 1; }
