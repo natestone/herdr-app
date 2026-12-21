@@ -1,0 +1,30 @@
+#!/bin/bash
+# Our build of Herdr: installs it like scripts/install-macos, then numbers it.
+#
+# The version is upstream's (Cargo.toml), since the app uses it to name the
+# layouts it migrates. The build number is the number of commits on the
+# branch being built, so it goes up with every change of ours or theirs.
+# Finder's Get Info shows both; `defaults read ~/Applications/Herdr.app/Contents/Info HerdrBuild`
+# also names the commit.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="/opt/homebrew/opt/zig@0.16/bin:/opt/homebrew/opt/rustup/bin:$PATH"
+
+if [ -n "$(git status --porcelain -- src crates vendor Cargo.toml Cargo.lock)" ]; then
+  echo "Uncommitted changes: commit first, so the build number names a commit." >&2
+  exit 1
+fi
+bash scripts/install-macos
+
+app="$HOME/Applications/Herdr.app"
+plist="$app/Contents/Info.plist"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+build=$(git rev-list --count HEAD)
+commit=$(git rev-parse --short HEAD)
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build" "$plist"
+/usr/libexec/PlistBuddy -c "Delete :HerdrBuild" "$plist" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :HerdrBuild string $version ($build) $commit $(git branch --show-current)" "$plist"
+codesign --force --sign - "$app"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
+echo "Herdr $version ($build) from $commit"
