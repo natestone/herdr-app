@@ -1413,6 +1413,9 @@ impl Vt {
         // hovered word as it was can't find anything new.
         let mut tried = vec![text[word].to_owned()];
         let mut best: Option<(LinkHit, String, Vec<Spot>, usize, LinkScan)> = None;
+        // The longest word known to be broken inside itself: what to offer
+        // unresolved when nothing can check it, as on another machine.
+        let mut broken: Option<(String, Vec<Spot>, usize)> = None;
         // Whether `find` last saw the link we'd return: it may keep what it saw.
         let mut fresh = true;
         for joined in 1..=up_most + down_most {
@@ -1428,6 +1431,9 @@ impl Vt {
                 tried.push(word.to_owned());
                 let room = lines.iter().map(Row::room).max().unwrap_or(0);
                 let scan = if word.chars().count() > room { LinkScan::Broken } else { LinkScan::Joined };
+                if scan == LinkScan::Broken && broken.as_ref().is_none_or(|(t, _, a)| word.len() > word_range(t, spots[*a].byte).len()) {
+                    broken = Some((text.clone(), spots.clone(), at));
+                }
                 let Some(found) = self.link_in(&text, &spots, top, at, &mut find, scan) else { continue };
                 let longest = best.as_ref().map(|b| &b.0).or(hit.as_ref()).map_or(0, |h| h.target.len());
                 fresh = found.target.len() > longest;
@@ -1441,7 +1447,9 @@ impl Vt {
             Some((_, text, spots, at, scan)) => self.link_in(&text, &spots, top, at, &mut find, scan),
             None if fresh => hit,
             None => self.link_in(&text, &spots, top, at, &mut find, LinkScan::Plain),
-        }.or_else(|| self.link_in(&text, &spots, top, at, &mut find, LinkScan::Unresolved))
+        }
+        .or_else(|| broken.and_then(|(text, spots, at)| self.link_in(&text, &spots, top, at, &mut find, LinkScan::Unresolved)))
+        .or_else(|| self.link_in(&text, &spots, top, at, &mut find, LinkScan::Unresolved))
     }
 
     /// Whether the terminal wrapped screen row `y` onto the next.
@@ -3269,6 +3277,18 @@ mod tests {
         vt.write("\u{2502} see /tmp/abc/de \u{2502}\r\n\u{2502} fg/x.png ok     \u{2502}".as_bytes());
         for (col, row) in [(8, 0), (3, 1)] {
             assert_eq!(vt.link_at(col, row, whole).unwrap().target, "/tmp/abc/defg/x.png");
+        }
+    }
+
+    #[test]
+    fn a_broken_path_nothing_can_check_is_offered_whole() {
+        // On another machine no path resolves: the whole path is offered
+        // unresolved, not the piece on the row under the pointer.
+        let mut vt = Vt::new(20, 4);
+        vt.write(b"/Users/me/files/t2/a\r\nbc_body_update.md\r\n\r\nnext");
+        let unresolved = |text: &str, at: usize, scan| crate::links::find(text, at).filter(|_| scan == LinkScan::Unresolved);
+        for (col, row) in [(8, 0), (3, 1)] {
+            assert_eq!(vt.link_at(col, row, unresolved).unwrap().target, "/Users/me/files/t2/abc_body_update.md");
         }
     }
 
